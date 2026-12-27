@@ -710,19 +710,26 @@ async function testUseragent() {
   let rating
   let note
   const debug = {}
-  const useragentVersionItems = await navigator.userAgentData.getHighEntropyValues(['fullVersionList']).then(ua => ua.fullVersionList?.filter(item => ['Chromium', 'Google Chrome'].includes(item.brand)) || [])
+  const useragentFullVersionItems = await navigator.userAgentData.getHighEntropyValues(['fullVersionList']).then(ua => ua.fullVersionList || [])
+  const useragentVersionItems = useragentFullVersionItems.filter(item => ['Chromium', 'Google Chrome'].includes(item.brand))
   debug.useragentVersionItems = useragentVersionItems
   const useragentVersionItemsBrands = useragentVersionItems.map(item => item.brand)
+  const hasOtherChromiumBrand = useragentFullVersionItems.some(item => !['Chromium', 'Google Chrome', 'Google Chrome for Testing', 'HeadlessChrome'].includes(item.brand) && !item.brand.startsWith('Not'))
 
   if (!useragentVersionItems.length) {
     note = 'Cannot detect Chrome version. These tests are designed for Chromium based browsers only.'
     rating = .5
   } else if (useragentVersionItemsBrands.includes('Chromium') && !useragentVersionItemsBrands.includes('Google Chrome')) {
-    note = `
-    <div>Google Chrome is not presented in <code>navigator.userAgentData</code>. You might be using Google Chrome for Testing which is a red flag.</div>
-    <div>Try to specify <code>executablePath</code> and use Google Chrome (stable channel).</div>
-    `
-    rating = 1
+    if (hasOtherChromiumBrand) {
+      note = 'Google Chrome is not presented in <code>navigator.userAgentData</code>, but this browser reports another Chromium brand. Skipping the Google Chrome version check.'
+      rating = -1
+    } else {
+      note = `
+      <div>Google Chrome is not presented in <code>navigator.userAgentData</code>. You might be using Google Chrome for Testing which is a red flag.</div>
+      <div>Try to specify <code>executablePath</code> and use Google Chrome (stable channel).</div>
+      `
+      rating = 1
+    }
   } else {
     // get latest stable release
     let latestStableRelease

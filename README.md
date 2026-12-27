@@ -39,7 +39,9 @@ Fix: use [`rebrowser-patches`](https://github.com/rebrowser/rebrowser-patches), 
 ### mainWorldExecution
 Your target website could alter some really popular functions such as `document.querySelector` and track every time you use this function for your scripts. It's quite dangerous and will quickly raise a red flag against your browser.
 
-Fix: use [`rebrowser-patches`](https://github.com/rebrowser/rebrowser-patches) to run all of your scripts in isolated contexts instead of the main context.
+`page.content()` in Puppeteer has the same problem: it reads `document.documentElement.outerHTML` in the main world, where a page can put its own getter.
+
+Fix: use [`rebrowser-patches`](https://github.com/rebrowser/rebrowser-patches) to run all of your scripts in isolated contexts instead of the main context. `page.content()` is fixed in version 1.2.0.
 
 ### navigatorWebdriver
 Good old `navigator.webdriver`. It's Chrome's way to indicate that this browser is running by automation software.
@@ -69,6 +71,8 @@ Playwright injects `__pwInitScripts` into the global scope of the every page by 
 
 ### exposeFunctionLeak
 It's quite popular to use `page.exposeFunction()` in Puppeteer and Playwright to pass some function from nodejs to browser env. However, this method is full of leaks in both of these libraries. Playwright 1.59 and older, and Patchright, wrap the exposed function in code that a page can read with `toString()`.
+
+Fix: use [`rebrowser-patches`](https://github.com/rebrowser/rebrowser-patches) 1.2.0 or newer.
 
 ### headless
 Headless Chrome gives itself away in several ways: `HeadlessChrome` in the user agent or `navigator.userAgentData.brands`, and, for `chrome-headless-shell` (Playwright's default headless mode, Puppeteer `headless: 'shell'`), a missing `window.chrome` and a `Notification.permission` that disagrees with `navigator.permissions.query()`. Softer signals are a desktop with no pointing device, an 800x600 screen and WebGL rendered by SwiftShader (Chrome 138+ has no automatic SwiftShader fallback).
@@ -123,6 +127,26 @@ Fix: use [`rebrowser-patches`](https://github.com/rebrowser/rebrowser-patches), 
 CDP `Runtime.addBinding` puts a native function with an empty name on `window`. rebrowser-patches 1.1.0 and older used such bindings to find the page's context and left 2–4 of them on every page, with random names. The test watches `window` for such functions. Page scripts can create functions that look the same, so it's yellow.
 
 Fix: update [`rebrowser-patches`](https://github.com/rebrowser/rebrowser-patches) to the latest version.
+
+### libraryNames
+Playwright and Puppeteer use fixed names in the page. Playwright looks up `window.__pwClock` when it runs a script and dispatches events such as `__playwright_mark_target__` on the elements it works with. Exposed functions create globals such as `__playwright__binding__` and `puppeteer_<name>`. The test puts getters and listeners on these names. An extension that reads every property of `window` doesn't count: it also trips a random name that nobody could know.
+
+Fix: use [`rebrowser-patches`](https://github.com/rebrowser/rebrowser-patches) 1.2.0 or newer, which gives them random names or keeps them out of the page.
+
+### userActivation
+Chrome lets a page ask whether somebody has clicked or typed on it (`navigator.userActivation.hasBeenActive`). Puppeteer and Playwright run their scripts as if the user had started them, so `page.title()` is enough to make a page active with no click or key event. The devtools console and assistive technology can do that too, so the test is yellow.
+
+Fix: use [`rebrowser-patches`](https://github.com/rebrowser/rebrowser-patches) 1.2.0 or newer. Your own scripts (`page.evaluate()`) and methods that fill in a field still activate the page, so click something first or read with `page.title()`, `page.content()` and locators.
+
+### injectedFiles
+`addScriptTag({ path })` and `addStyleTag({ path })` add the path of the file to the end of its code (`//# sourceURL=/home/me/bot/inject.js`), so a page can read it, together with your user name and the name of your project.
+
+Fix: use [`rebrowser-patches`](https://github.com/rebrowser/rebrowser-patches) 1.2.0 or newer, or read the file yourself and pass it as `content`.
+
+### screenshotStyle
+To hide the text cursor, Playwright writes `caret-color: transparent !important` into the `style` attribute of every input while it takes a screenshot. Older versions add a style sheet with the same rule. A page can watch for both.
+
+Fix: use [`rebrowser-patches`](https://github.com/rebrowser/rebrowser-patches) 1.2.0 or newer, or pass `caret: 'initial'` to `page.screenshot()`.
 
 ## What is Rebrowser?
 This package is sponsored and maintained by [Rebrowser](https://rebrowser.net). We allow you to scale your browser automation and web scraping in the cloud with hundreds of unique fingerprints.

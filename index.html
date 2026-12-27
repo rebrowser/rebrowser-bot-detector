@@ -5,7 +5,7 @@
         <meta http-equiv="Content-Security-Policy" content="default-src * data: 'unsafe-eval' 'unsafe-inline' blob:; script-src blob: 'self' 'unsafe-eval' 'unsafe-inline' https://static.cloudflareinsights.com https://cloudflareinsights.com;" />
         <title>rebrowser-bot-detector</title>
         <meta name="description" content="Set of modern tests for browser automation. Check your Puppeteer and Playwright for leaks and detections." />
-        <script src="index.js?4"></script>
+        <script src="index.js?5"></script>
         <link rel="stylesheet" href="index.css?3" />
     </head>
     <body>
@@ -29,8 +29,22 @@
                 // sourceUrlLeak
                 await page.evaluate(() => document.getElementById('detections-json'))
                 
+                // userActivation - must be called before any click or key
+                await page.title()
+                
+                // libraryNames
+                await page.fill('#detections-json', '') /* playwright */
+                await page.locator('#detections-json').fill('') /* puppeteer */
+                
+                // injectedFiles
+                await page.addScriptTag({ path: './any-file.js' })
+                
+                // screenshotStyle
+                await page.screenshot()
+                
                 // mainWorldExecution - must be called in an isolated context
                 /* puppeteer */
+                await page.content()
                 await page.mainFrame().isolatedRealm().evaluate(() => document.getElementsByClassName('div'))
                 
                 /* 

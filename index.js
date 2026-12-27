@@ -1,5 +1,6 @@
 const usePatchesTip = 'Use <a href="https://github.com/rebrowser/rebrowser-patches" target="_blank">rebrowser-patches</a> to fix it.'
 const noFixTip = 'No fix available. Follow <a href="https://github.com/rebrowser/rebrowser-patches" target="_blank">rebrowser-patches</a> to stay up-to-date.'
+const newPatchesTip = 'Use <a href="https://github.com/rebrowser/rebrowser-patches" target="_blank">rebrowser-patches</a> 1.2.0 or newer to fix it.'
 
 function dummyFnInit() {
   addDetection({
@@ -134,8 +135,7 @@ function testExposeFunctionLeakInit() {
       detection.rating = 1
       detection.note = `
         <div>You're using unpatched Puppeteer and method <code>page.exposeFunction</code>.</div>
-        <div>${noFixTip}</div>
-        <div>Remove <code>page.exposeFunction</code> from your code to avoid this leak.</div>
+        <div>${newPatchesTip} Or remove <code>page.exposeFunction</code> from your code.</div>
       `
       detection.debug = {
         'exposedFn.toString()': window.exposedFn.toString(),
@@ -144,8 +144,7 @@ function testExposeFunctionLeakInit() {
       detection.rating = 1
       detection.note = `
         <div>You're using <code>page.exposeFunction</code> in Playwright 1.59 or older, or in Patchright.</div>
-        <div>${noFixTip}</div>
-        <div>Remove <code>page.exposeFunction</code> from your code to avoid this leak.</div>
+        <div>${newPatchesTip} Or remove <code>page.exposeFunction</code> from your code.</div>
       `
       detection.debug = {
         'exposedFn.toString()': window.exposedFn.toString(),
@@ -156,8 +155,7 @@ function testExposeFunctionLeakInit() {
           detection.rating = 1
           detection.note = `
             <div>You're using unpatched Puppeteer and method <code>page.exposeFunction</code>.</div>
-            <div>${noFixTip}</div>
-            <div>Remove <code>page.exposeFunction</code> from your code to avoid this leak.</div>
+            <div>${newPatchesTip} Or remove <code>page.exposeFunction</code> from your code.</div>
           `
           detection.debug = {
             windowKey: key,
@@ -168,8 +166,7 @@ function testExposeFunctionLeakInit() {
           detection.rating = 1
           detection.note = `
             <div>You're using unpatched Playwright and method <code>page.exposeFunction</code> as it creates <code>window.__playwright__binding__</code> object.</div>
-            <div>${noFixTip}</div>
-            <div>Remove <code>page.exposeFunction</code> from your code to avoid this leak.</div>
+            <div>${newPatchesTip} Or remove <code>page.exposeFunction</code> from your code.</div>
           `
           detection.debug = {
             windowKey: key,
@@ -180,8 +177,7 @@ function testExposeFunctionLeakInit() {
           detection.rating = 1
           detection.note = `
             <div>You're using unpatched Playwright and method <code>page.exposeFunction</code>. It's detected because the exposed function has a property <code>__installed = true</code>.</div>
-            <div>${noFixTip}</div>
-            <div>Remove <code>page.exposeFunction</code> from your code to avoid this leak.</div>
+            <div>${newPatchesTip} Or remove <code>page.exposeFunction</code> from your code.</div>
           `
           detection.debug = {
             windowKey: key,
@@ -835,6 +831,20 @@ function testMainWorldExecution() {
       return original.apply(this, arguments)
     }
   }(document.getElementsByClassName))
+
+  // Puppeteer's page.content() reads it. Only this element gets the getter, so other elements stay as they are
+  const { get } = Object.getOwnPropertyDescriptor(Element.prototype, 'outerHTML')
+  Object.defineProperty(document.documentElement, 'outerHTML', {
+    configurable: true,
+    get() {
+      addDetection({
+        type: 'mainWorldExecution',
+        rating: 1,
+        note: `Something has read <code>document.documentElement.outerHTML</code> in the main world, as <code>page.content()</code> does in Puppeteer. ${newPatchesTip}`,
+      })
+      return get.call(this)
+    },
+  })
 }
 
 function testSourceUrl() {
@@ -1197,6 +1207,198 @@ function testCdpBindingGlobalsInit() {
   sample()
 }
 
+// detects names that Playwright and Puppeteer use in the page: globals they create or look up, events they dispatch
+function testLibraryNamesInit() {
+  const lookedUp = ['__pwClock', '__playwright__binding__', '__playwright__binding__controller__']
+  const events = ['__playwright_mark_target__', '__playwright_unmark_target__', '__playwright_reset_targets__', '__playwright_global_listeners_check__']
+  const globals = /^(puppeteer_|__ariaQuerySelector|__playwright|__pw(?!InitScripts$))/ // __pwInitScripts has its own test
+  const found = new Map()
+  let scanned = false // somebody reads every property of window, whatever its name is
+  let rounds = 0
+
+  const report = (name, how) => {
+    if (found.has(name) || scanned) {
+      return
+    }
+    found.set(name, how)
+    addDetection({
+      type: 'libraryNames',
+      rating: 1,
+      note: `
+        <div>Something used names that only Playwright and Puppeteer have: ${[...found].map(([name, how]) => `<code>${escapeHtml(name)}</code> (${how})`).join(', ')}.</div>
+        <div>${newPatchesTip}</div>
+      `,
+    })
+  }
+  const watch = (name, onLookup) => {
+    if (name in window) {
+      return
+    }
+    Object.defineProperty(window, name, {
+      configurable: true,
+      get() {
+        onLookup()
+      },
+      set(value) {
+        Object.defineProperty(window, name, { value, configurable: true, enumerable: true, writable: true })
+        onLookup()
+      },
+    })
+  }
+
+  // an extension that reads all globals would trip the others, too, and gets here first
+  watch(`__${Math.random().toString(36).slice(2)}`, () => {
+    scanned = true
+  })
+  for (const name of lookedUp) {
+    watch(name, () => {
+      // wait for a scan to get to its end
+      setTimeout(() => report(name, 'looked up'))
+    })
+  }
+  for (const name of events) {
+    window.addEventListener(name, () => report(name, 'event'), true)
+  }
+
+  const sample = () => {
+    rounds += 1
+    for (const name of Object.getOwnPropertyNames(window)) {
+      // the ones that are only watched have no value
+      if (globals.test(name) && 'value' in Object.getOwnPropertyDescriptor(window, name)) {
+        report(name, 'global')
+      }
+    }
+    setTimeout(sample, rounds < 100 ? 100 : 1000)
+  }
+
+  addDetection({
+    type: 'libraryNames',
+    rating: -1,
+    note: 'Nobody has used a name of Playwright or Puppeteer.',
+  })
+
+  sample()
+}
+
+// detects user activation that comes from CDP (userGesture: true) and not from a click or a key
+function testUserActivationInit() {
+  const type = 'userActivation'
+  if (!navigator.userActivation) {
+    addDetection({ type, rating: 0, note: 'This browser has no <code>navigator.userActivation</code>.' })
+    return
+  }
+  if (navigator.userActivation.hasBeenActive) {
+    addDetection({ type, rating: 0, note: 'The page was active before the test started. Reload it to run the test.' })
+    return
+  }
+
+  let hadInput = false
+  let rounds = 0
+  for (const name of ['pointerdown', 'pointerup', 'mousedown', 'touchstart', 'touchend', 'keydown']) {
+    window.addEventListener(name, event => {
+      hadInput ||= event.isTrusted
+    }, { capture: true, passive: true })
+  }
+
+  const sample = () => {
+    rounds += 1
+    if (hadInput) {
+      // from now on the page is active for a good reason
+      return
+    }
+    if (navigator.userActivation.hasBeenActive) {
+      addDetection({
+        type,
+        rating: 0.5,
+        note: `
+          <div><code>navigator.userActivation</code> says that somebody clicked or typed on this page, but there was no such event. Puppeteer and Playwright cause this with every script they run, even for <code>page.title()</code>. The devtools console and assistive technology can cause it too.</div>
+          <div>With <a href="https://github.com/rebrowser/rebrowser-patches" target="_blank">rebrowser-patches</a> 1.2.0 or newer, only your own scripts (<code>page.evaluate()</code>) and methods that fill in a field do it.</div>
+        `,
+      })
+      return
+    }
+    setTimeout(sample, rounds < 100 ? 100 : 1000)
+  }
+
+  addDetection({ type, rating: -1, note: 'The page isn\'t active without a click or a key.' })
+
+  sample()
+}
+
+// calls back for each <script> and <style> that is added to the page, and once for the ones that are there already
+function watchAddedCode(callback) {
+  const check = node => {
+    if (/^(script|style)$/i.test(node.nodeName)) {
+      callback(node)
+    }
+  }
+  document.querySelectorAll('script, style').forEach(check)
+  new MutationObserver(records => {
+    for (const { addedNodes } of records) {
+      addedNodes.forEach(check)
+    }
+  }).observe(document, { childList: true, subtree: true })
+}
+
+// detects addScriptTag({ path }) and addStyleTag({ path }), which tell the page where the file is on the disk
+function testInjectedFilesInit() {
+  addDetection({
+    type: 'injectedFiles',
+    rating: -1,
+    note: 'No script or style with the path of a local file.',
+  })
+
+  const paths = new Set()
+  watchAddedCode(node => {
+    const file = /[#@]\s*sourceURL=\s*(\S.*?)\s*(?:\*\/\s*)?$/.exec(node.textContent)?.[1]
+    // a URL has a scheme of two letters or more, "C:" of a Windows path has one
+    if (!file || paths.has(file) || (/^[a-z][a-z0-9+.-]+:/i.test(file) && !/^file:/i.test(file))) {
+      return
+    }
+    paths.add(file)
+    addDetection({
+      type: 'injectedFiles',
+      rating: 1,
+      note: `
+        <div>An added script or style names a local file: ${[...paths].map(file => `<code>${escapeHtml(file)}</code>`).join(', ')}. Puppeteer and Playwright write the path there when you call <code>addScriptTag({ path })</code> or <code>addStyleTag({ path })</code>.</div>
+        <div>${newPatchesTip} Or read the file yourself and pass it as <code>content</code>.</div>
+      `,
+    })
+  })
+}
+
+// detects screenshots of Playwright, which hides the text cursor with a style on each input (or a style sheet in older
+// versions) for the moment of the capture
+function testScreenshotStyleInit() {
+  const hidesCaret = css => /caret-color:\s*transparent\s*!important/.test(css)
+  const report = () => addDetection({
+    type: 'screenshotStyle',
+    rating: 1,
+    note: `
+      <div>Something hid the text cursor of the inputs with <code>caret-color: transparent !important</code>. Playwright does that while it takes a screenshot.</div>
+      <div>${newPatchesTip} Or use <code>page.screenshot({ caret: 'initial' })</code>.</div>
+    `,
+  })
+
+  addDetection({
+    type: 'screenshotStyle',
+    rating: -1,
+    note: 'No trace of a Playwright screenshot.',
+  })
+
+  new MutationObserver(records => {
+    // the style may be gone already, but then the old value of the next change has it
+    if (records.some(({ target, oldValue }) => hidesCaret(target.getAttribute('style')) || hidesCaret(oldValue))) {
+      report()
+    }
+  }).observe(document, { subtree: true, attributes: true, attributeFilter: ['style'], attributeOldValue: true })
+  watchAddedCode(node => {
+    if (node.nodeName === 'STYLE' && hidesCaret(node.textContent)) {
+      report()
+    }
+  })
+}
+
 function addDetection(data) {
   if (data.rating === undefined) {
     data.rating = 1
@@ -1303,6 +1505,10 @@ function initTests() {
   testIpcFloodingProtection()
   runAsyncTest('storagePartitioning', testStoragePartitioning)
   testCdpBindingGlobalsInit()
+  testLibraryNamesInit()
+  testUserActivationInit()
+  testInjectedFilesInit()
+  testScreenshotStyleInit()
 }
 
 function toggleHowTo() {
